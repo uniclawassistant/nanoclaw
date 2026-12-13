@@ -5,6 +5,105 @@ import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 
 describe('database migrations', () => {
+  it('adds nullable forward attribution to populated messages and preserves it on reopen', async () => {
+    const repoRoot = process.cwd();
+    const tempDir = fs.mkdtempSync(
+      path.join(
+        process.env.PAPERCLIP_RUN_SCRATCH_DIR || os.tmpdir(),
+        'nanoclaw-forward-migration-',
+      ),
+    );
+    vi.resetModules();
+    vi.doMock('./env.js', () => ({ readEnvFile: () => ({}) }));
+    let closeDatabase: (() => void) | undefined;
+
+    try {
+      process.chdir(tempDir);
+      fs.mkdirSync(path.join(tempDir, 'store'), { recursive: true });
+      const dbPath = path.join(tempDir, 'store', 'messages.db');
+      const legacyDb = new Database(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TEXT);
+        CREATE TABLE messages (
+          id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT,
+          timestamp TEXT, is_from_me INTEGER, is_bot_message INTEGER DEFAULT 0,
+          PRIMARY KEY (id, chat_jid)
+        );
+        INSERT INTO chats VALUES ('tg:123', 'Fedor', '2024-01-01T00:00:00.000Z');
+        INSERT INTO messages VALUES (
+          'old', 'tg:123', '1', 'Fedor', 'Legacy body',
+          '2024-01-01T00:00:01.000Z', 0, 0
+        );
+      `);
+      legacyDb.close();
+
+      const {
+        initDatabase,
+        _closeDatabase,
+        storeMessage,
+        getNewMessages,
+        getMessagesSince,
+      } = await import('./db.js');
+      const { formatMessages } = await import('./router.js');
+      initDatabase();
+      closeDatabase = _closeDatabase;
+      for (const messages of [
+        getNewMessages(['tg:123'], '', 'Andy').messages,
+        getMessagesSince('tg:123', '', 'Andy'),
+      ]) {
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toMatchObject({
+          content: 'Legacy body',
+          forwarded_from: null,
+        });
+        expect(formatMessages(messages, 'UTC')).not.toContain('forwarded_from');
+      }
+      storeMessage({
+        id: 'new',
+        chat_jid: 'tg:123',
+        sender: '1',
+        sender_name: 'Fedor',
+        content: 'Forwarded body',
+        timestamp: '2024-01-01T00:00:02.000Z',
+        forwarded_from: 'Bower',
+      });
+      _closeDatabase();
+      closeDatabase = undefined;
+      initDatabase();
+      closeDatabase = _closeDatabase;
+      for (const messages of [
+        getNewMessages(['tg:123'], '', 'Andy').messages,
+        getMessagesSince('tg:123', '', 'Andy'),
+      ]) {
+        expect(messages.map((message) => message.forwarded_from)).toEqual([
+          null,
+          'Bower',
+        ]);
+        expect(formatMessages(messages, 'UTC')).toContain(
+          ' forwarded_from="Bower"',
+        );
+      }
+      const migratedDb = new Database(dbPath, { readonly: true });
+      const columns = migratedDb.pragma('table_info(messages)') as {
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: unknown;
+      }[];
+      expect(
+        columns.filter((column) => column.name === 'forwarded_from'),
+      ).toEqual([
+        expect.objectContaining({ type: 'TEXT', notnull: 0, dflt_value: null }),
+      ]);
+      migratedDb.close();
+    } finally {
+      closeDatabase?.();
+      process.chdir(repoRoot);
+      vi.doUnmock('./env.js');
+      vi.resetModules();
+    }
+  });
+
   it('defaults Telegram backfill chats to direct messages', async () => {
     const repoRoot = process.cwd();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nanoclaw-db-test-'));
