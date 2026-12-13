@@ -3,7 +3,7 @@ import https from 'https';
 import path from 'path';
 
 import { Api, Bot, InputFile } from 'grammy';
-import type { ReactionType } from 'grammy/types';
+import type { MessageOrigin, ReactionType } from 'grammy/types';
 
 import { execSync } from 'child_process';
 
@@ -31,6 +31,23 @@ import {
   ScheduledTask,
   type MessageFormat,
 } from '../types.js';
+
+function forwardedFrom(origin: MessageOrigin | undefined): string | undefined {
+  switch (origin?.type) {
+    case 'user':
+      return [origin.sender_user.first_name, origin.sender_user.last_name]
+        .filter(Boolean)
+        .join(' ');
+    case 'chat':
+      return origin.sender_chat.title;
+    case 'channel':
+      return origin.chat.title;
+    case 'hidden_user':
+      return origin.sender_user_name;
+    default:
+      return undefined;
+  }
+}
 
 const ALLOWED_REACTIONS: ReadonlySet<string> = new Set(allowedReactions);
 const REACTION_CACHE_CAP = 5000;
@@ -656,6 +673,7 @@ export class TelegramChannel implements Channel {
         chat_jid: chatJid,
         sender,
         sender_name: senderName,
+        forwarded_from: forwardedFrom(ctx.message.forward_origin),
         content,
         timestamp,
         is_from_me: false,
@@ -742,6 +760,7 @@ export class TelegramChannel implements Channel {
           chat_jid: chatJid,
           sender: ctx.from?.id?.toString() || '',
           sender_name: senderName,
+          forwarded_from: forwardedFrom(ctx.message.forward_origin),
           content: final,
           timestamp,
           is_from_me: false,

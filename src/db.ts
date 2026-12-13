@@ -32,6 +32,7 @@ function createSchema(database: Database.Database): void {
       chat_jid TEXT,
       sender TEXT,
       sender_name TEXT,
+      forwarded_from TEXT,
       content TEXT,
       timestamp TEXT,
       is_from_me INTEGER,
@@ -256,6 +257,13 @@ function createSchema(database: Database.Database): void {
     /* column already exists */
   }
 
+  const messageColumns = database.pragma('table_info(messages)') as {
+    name: string;
+  }[];
+  if (!messageColumns.some((column) => column.name === 'forwarded_from')) {
+    database.exec(`ALTER TABLE messages ADD COLUMN forwarded_from TEXT`);
+  }
+
   const ftsExists = database
     .prepare(
       `SELECT name FROM sqlite_master WHERE type='table' AND name='messages_fts'`,
@@ -429,7 +437,7 @@ export function setLastGroupSync(): void {
  */
 export function storeMessage(msg: NewMessage): void {
   db.prepare(
-    `INSERT OR REPLACE INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me, is_bot_message, reply_to_message_id, reply_to_message_content, reply_to_sender_name, reply_to_quoted_text, message_type, file_path, thread_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT OR REPLACE INTO messages (id, chat_jid, sender, sender_name, content, timestamp, is_from_me, is_bot_message, reply_to_message_id, reply_to_message_content, reply_to_sender_name, reply_to_quoted_text, message_type, file_path, thread_id, forwarded_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     msg.id,
     msg.chat_jid,
@@ -446,6 +454,7 @@ export function storeMessage(msg: NewMessage): void {
     msg.message_type ?? 'text',
     msg.file_path ?? null,
     msg.thread_id ?? null,
+    msg.forwarded_from ?? null,
   );
 }
 
@@ -1034,7 +1043,7 @@ export function getNewMessages(
     SELECT * FROM (
       SELECT id, chat_jid, sender, sender_name, content, timestamp, is_from_me,
              reply_to_message_id, reply_to_message_content, reply_to_sender_name,
-             reply_to_quoted_text, thread_id
+             reply_to_quoted_text, thread_id, forwarded_from
       FROM messages
       WHERE timestamp > ? AND chat_jid IN (${placeholders})
         AND is_bot_message = 0 AND content NOT LIKE ?
@@ -1069,7 +1078,7 @@ export function getMessagesSince(
     SELECT * FROM (
       SELECT id, chat_jid, sender, sender_name, content, timestamp, is_from_me,
              reply_to_message_id, reply_to_message_content, reply_to_sender_name,
-             reply_to_quoted_text, thread_id
+             reply_to_quoted_text, thread_id, forwarded_from
       FROM messages
       WHERE chat_jid = ? AND timestamp > ?
         AND is_bot_message = 0 AND content NOT LIKE ?
