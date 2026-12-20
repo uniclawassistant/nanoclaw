@@ -8,6 +8,7 @@ import type {
   MessageOrigin,
   ReactionType,
   RichBlock,
+  RichMessage,
   RichText,
 } from 'grammy/types';
 
@@ -86,6 +87,12 @@ function richBlockToPlain(block: RichBlock): string {
     default:
       return `[Unsupported rich block: ${block.type}]`;
   }
+}
+
+function richMessageToPlain(
+  message: RichMessage | undefined,
+): string | undefined {
+  return message?.blocks.map(richBlockToPlain).join('\n');
 }
 
 const ALLOWED_REACTIONS: ReadonlySet<string> = new Set(allowedReactions);
@@ -622,7 +629,10 @@ export class TelegramChannel implements Channel {
 
       const replyTo = ctx.message.reply_to_message;
       const replyToMessageId = replyTo?.message_id?.toString();
-      const replyToContent = replyTo?.text || replyTo?.caption;
+      const replyToContent =
+        replyTo?.text ||
+        replyTo?.caption ||
+        richMessageToPlain(replyTo?.rich_message);
       const replyToQuotedText = ctx.message.quote?.text;
       const replyToSenderName = replyTo
         ? replyTo.from?.first_name ||
@@ -923,9 +933,7 @@ export class TelegramChannel implements Channel {
         { updateKeys, messageKeys },
         'Telegram message handled by fallback',
       );
-      const richContent = ctx.message.rich_message?.blocks
-        .map(richBlockToPlain)
-        .join('\n');
+      const richContent = richMessageToPlain(ctx.message.rich_message);
       storeText(
         ctx,
         richContent || `[Unsupported message: ${messageKeys.join(', ')}]`,

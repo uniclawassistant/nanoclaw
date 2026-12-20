@@ -16,6 +16,7 @@ import {
   storeMessage,
 } from '../db.js';
 import { logger } from '../logger.js';
+import { formatMessages } from '../router.js';
 import type { OnInboundMessage } from '../types.js';
 import { TelegramChannel } from './telegram.js';
 
@@ -228,6 +229,61 @@ describe('Telegram unsupported message fallback', () => {
       'Before the table\nTable caption\nHeader 1 | Header 2\nValue 1 | Value 2\n | 👍\nAfter the table',
     );
   });
+
+  it.each([{ text: 'Reply to the table' }, { future_content: {} }])(
+    'includes rich reply content without the original message in storage: %j',
+    async (payload) => {
+      await bot.handleUpdate(
+        update({
+          ...payload,
+          message_thread_id: 7,
+          reply_to_message: {
+            ...baseMessage,
+            message_id: 50,
+            from: { id: 2, is_bot: false, first_name: 'Table author' },
+            rich_message: richMessage,
+          },
+        }),
+      );
+
+      const tableText =
+        'Before the table\nTable caption\nHeader 1 | Header 2\nValue 1 | Value 2\n | 👍\nAfter the table';
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      expect(onMessage.mock.calls[0][1]).toMatchObject({
+        reply_to_message_id: '50',
+        reply_to_message_content: tableText,
+        reply_to_sender_name: 'Table author',
+        thread_id: '7',
+      });
+      const stored = messages();
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({
+        id: '1',
+        reply_to_message_content: tableText,
+      });
+      expect(formatMessages(stored, 'UTC')).toContain(
+        `<quoted_message from="Table author">${tableText}</quoted_message>`,
+      );
+    },
+  );
+
+  it.each([
+    { text: 'Original plain text' },
+    { caption: 'Original media caption' },
+  ])(
+    'preserves existing reply text/caption content: %j',
+    async (replyContent) => {
+      await bot.handleUpdate(
+        update({
+          text: 'Reply',
+          reply_to_message: { ...baseMessage, message_id: 50, ...replyContent },
+        }),
+      );
+      expect(messages()[0].reply_to_message_content).toBe(
+        replyContent.text || replyContent.caption,
+      );
+    },
+  );
 
   it('marks unimplemented rich blocks instead of silently omitting them', async () => {
     await bot.handleUpdate(
