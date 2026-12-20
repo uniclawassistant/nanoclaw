@@ -3,7 +3,13 @@ import https from 'https';
 import path from 'path';
 
 import { Api, Bot, InputFile } from 'grammy';
-import type { MessageOrigin, ReactionType } from 'grammy/types';
+import type { Context, Filter } from 'grammy';
+import type {
+  MessageOrigin,
+  ReactionType,
+  RichBlock,
+  RichText,
+} from 'grammy/types';
 
 import { execSync } from 'child_process';
 
@@ -46,6 +52,39 @@ function forwardedFrom(origin: MessageOrigin | undefined): string | undefined {
       return origin.sender_user_name;
     default:
       return undefined;
+  }
+}
+
+function richTextToPlain(text: RichText): string {
+  if (typeof text === 'string') return text;
+  if (Array.isArray(text)) return text.map(richTextToPlain).join('');
+  if ('text' in text) return richTextToPlain(text.text);
+  if (text.type === 'custom_emoji') return text.alternative_text;
+  if (text.type === 'mathematical_expression') return text.expression;
+  return `[Unsupported rich text: ${text.type}]`;
+}
+
+function richBlockToPlain(block: RichBlock): string {
+  if (block.type === 'table') {
+    const rows = block.cells.map((row) =>
+      row
+        .map((cell) =>
+          cell.text === undefined ? '' : richTextToPlain(cell.text),
+        )
+        .join(' | '),
+    );
+    if (block.caption !== undefined)
+      rows.unshift(richTextToPlain(block.caption));
+    return rows.join('\n');
+  }
+  switch (block.type) {
+    case 'paragraph':
+    case 'heading':
+    case 'pre':
+    case 'footer':
+      return richTextToPlain(block.text);
+    default:
+      return `[Unsupported rich block: ${block.type}]`;
   }
 }
 
@@ -569,27 +608,8 @@ export class TelegramChannel implements Channel {
       'stop',
     ]);
 
-    this.bot.on('message:text', async (ctx) => {
-      if (
-        isCommandForOtherBot(
-          ctx.message.text,
-          ctx.message.entities,
-          ctx.me?.username,
-        )
-      ) {
-        logger.debug(
-          { chatJid: `tg:${ctx.chat.id}` },
-          'Ignoring command addressed to another bot',
-        );
-        return;
-      }
-      if (ctx.message.text.startsWith('/')) {
-        const cmd = ctx.message.text.slice(1).split(/[\s@]/)[0].toLowerCase();
-        if (TELEGRAM_BOT_COMMANDS.has(cmd)) return;
-      }
-
+    const storeText = (ctx: Filter<Context, 'message'>, content: string) => {
       const chatJid = `tg:${ctx.chat.id}`;
-      let content = ctx.message.text;
       const timestamp = new Date(ctx.message.date * 1000).toISOString();
       const senderName =
         ctx.from?.first_name ||
@@ -688,6 +708,27 @@ export class TelegramChannel implements Channel {
         { chatJid, chatName, sender: senderName },
         'Telegram message stored',
       );
+    };
+
+    this.bot.on('message:text', (ctx) => {
+      if (
+        isCommandForOtherBot(
+          ctx.message.text,
+          ctx.message.entities,
+          ctx.me?.username,
+        )
+      ) {
+        logger.debug(
+          { chatJid: `tg:${ctx.chat.id}` },
+          'Ignoring command addressed to another bot',
+        );
+        return;
+      }
+      if (ctx.message.text.startsWith('/')) {
+        const cmd = ctx.message.text.slice(1).split(/[\s@]/)[0].toLowerCase();
+        if (TELEGRAM_BOT_COMMANDS.has(cmd)) return;
+      }
+      storeText(ctx, ctx.message.text);
     });
 
     // Handle non-text messages: download files when possible, fall back to placeholders.
@@ -864,6 +905,32 @@ export class TelegramChannel implements Channel {
     });
     this.bot.on('message:location', (ctx) => storeMedia(ctx, '[Location]'));
     this.bot.on('message:contact', (ctx) => storeMedia(ctx, '[Contact]'));
+
+    // Earlier handlers consume their messages without calling next().
+    this.bot.on('message', (ctx) => {
+      if (
+        isCommandForOtherBot(
+          ctx.message.caption,
+          ctx.message.caption_entities,
+          ctx.me.username,
+        )
+      )
+        return;
+
+      const updateKeys = Object.keys(ctx.update).sort();
+      const messageKeys = Object.keys(ctx.message).sort();
+      logger.warn(
+        { updateKeys, messageKeys },
+        'Telegram message handled by fallback',
+      );
+      const richContent = ctx.message.rich_message?.blocks
+        .map(richBlockToPlain)
+        .join('\n');
+      storeText(
+        ctx,
+        richContent || `[Unsupported message: ${messageKeys.join(', ')}]`,
+      );
+    });
 
     // Handle errors gracefully
     this.bot.catch((err) => {
