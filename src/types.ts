@@ -48,6 +48,7 @@ export interface NewMessage {
   chat_jid: string;
   sender: string;
   sender_name: string;
+  forwarded_from?: string | null;
   content: string;
   timestamp: string;
   is_from_me?: boolean;
